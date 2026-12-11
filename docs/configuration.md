@@ -148,9 +148,9 @@ for instance.  [Forecast and alert fields](fields.md) is the map; the schema com
 `bin/user/nws.py` are the authority.
 
 {: .note }
-The schema has changed over the extension's life and there is no migration.  Since 6.1
-weewx-nws notices an old one at startup, says what differs, and rebuilds the table itself;
-nothing is lost that the next poll does not replace.  See [Upgrading](upgrading.md).
+The schema has changed over the extension's life.  Since 6.1 weewx-nws notices an old one
+at startup, says what differs, and rebuilds the table itself; since 6.1.4 it copies the old
+rows across.  See [Upgrading](upgrading.md).
 
 ## The sample report's stanza
 

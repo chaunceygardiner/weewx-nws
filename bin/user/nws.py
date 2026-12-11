@@ -74,7 +74,7 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
-WEEWX_NWS_VERSION = "6.1.3"
+WEEWX_NWS_VERSION = "6.1.4"
 
 def reraise_if_terminate(e: BaseException) -> None:
     """weewxd stops by raising Terminate from its SIGTERM signal handler --
@@ -537,15 +537,24 @@ class NWS(StdService):
                 for name, spec in self.dbm_dict['schema']['table']]
 
     def rebuild_stale_database(self, dbmanager) -> Any:
-        """Drop the table and let weewx recreate it from this version's
-        schema.  Returns the new manager, or None if it could not be done.
+        """Rebuild the table with this version's schema, KEEPING ITS ROWS.
+        Returns the new manager, or None if it could not be done.
 
-        This database is a CACHE, not a record.  Nothing on any page reads a
-        row older than the current forecast -- fetch_records_internal selects
-        the latest generatedTime and nothing else -- and the three pollers
-        repopulate it within seconds of a restart.  So a schema change costs
-        one poll cycle, and there is nothing here worth asking a user to
-        preserve.
+        The rows are a record, not a cache.  The pages here read only the
+        newest forecast, but every generation is kept for days_to_keep, and
+        a skin may read the older ones -- to compare the forecasts NWS made
+        a day ahead with what the station then recorded, say.  Through 6.1.3
+        this dropped the table, and that history with it.
+
+        ONE TRANSACTION does all of it: create the new table beside the old,
+        copy every column the two share, drop the old, rename the new into
+        its place.  sqlite's DDL is transactional, so any failure on the way
+        -- a full disk, a locked file, weewxd's shutdown arriving mid-copy --
+        rolls back to the old table exactly as it was, rows and all, and the
+        next start finds it still stale and tries again.  There is no state
+        in between for a crash to leave behind.  A column the new schema adds
+        starts out NULL; a row the new schema cannot hold is skipped (INSERT
+        OR IGNORE) and counted in the log rather than costing every other.
 
         Through 6.0 this logged 'you must delete nws.sdb' and carried on doing
         nothing at all -- no polling, no saving, no tags -- so an operator who
@@ -553,33 +562,47 @@ class NWS(StdService):
         Rebuilding is the same act, done where the information is.
         """
         table = dbmanager.table_name
+        fresh = '%s_new' % table
+        schema = self.dbm_dict['schema']['table']
         try:
-            # drop_table lives on weedb's CURSOR, not its connection, and
-            # weewx's own schema surgery (Manager.add_column) reaches it
+            # Read before the transaction opens: genSchemaOf runs its own
+            # statement on the connection.
+            old_columns = set(row[1] for row in dbmanager.connection.genSchemaOf(table))
+            columns = ', '.join(name for name, _ in schema if name in old_columns)
+            # weedb's create_table and drop_table live on the CURSOR, and
+            # weewx's own schema surgery (Manager.add_column) reaches them
             # through a Transaction -- so this does too.
             with weedb.Transaction(dbmanager.connection) as cursor:
+                # Nothing of ours leaves `fresh` behind (a failure rolls it
+                # back), but a table by that name would stop every rebuild.
+                cursor.drop_table(fresh)
+                cursor.create_table(fresh, schema)
+                before = cursor.execute('SELECT COUNT(*) FROM %s' % table).fetchone()[0]
+                cursor.execute('INSERT OR IGNORE INTO %s (%s) SELECT %s FROM %s'
+                               % (fresh, columns, columns, table))
+                kept = cursor.execute('SELECT COUNT(*) FROM %s' % fresh).fetchone()[0]
                 cursor.drop_table(table)
+                cursor.execute('ALTER TABLE %s RENAME TO %s' % (fresh, table))
         except Exception as e:
             reraise_if_terminate(e)
-            log.error('Could not drop table %s to rebuild it: %s (%s).  '
-                      'Delete the nws database by hand and restart weewx.'
-                      % (table, e, type(e)))
+            log.error('Could not rebuild table %s: %s (%s).  It is unchanged, rows '
+                      'and all, and the rebuild will be tried again at the next '
+                      'start.  If it keeps failing, delete the nws database by '
+                      'hand and restart weewx.' % (table, e, type(e)))
             weeutil.logger.log_traceback(log.error, "    ****  ")
             return None
-        # Everything from here is guarded too, and that is the important part:
-        # the table is already GONE.  A service constructor that raises takes
-        # weewxd with it -- StdEngine.loadServices shuts the started services
-        # down and re-raises -- so if the recreate fails (a read-only or full
-        # filesystem, a permissions change) an unguarded call would leave the
-        # operator with no forecast table AND no WeeWX.  Failing back to a
-        # logged error and an inert extension is what 6.0 did in the same
-        # situation, and it is the right answer here as well.
-        #
-        # The binder caches one manager per binding, and a manager reads its
-        # column list when it opens -- so the cached one must not go on to
-        # write rows against a table it has never seen.  manager_cache is a
-        # plain attribute of DBBinder; evicting just this binding leaves every
-        # other service's manager alone, which db_binder.close() would not.
+        if kept < before:
+            log.error('Rebuilt %s: %d of its %d rows do not fit the current '
+                      'schema and were dropped.' % (table, before - kept, before))
+        # The binder caches one manager per binding, and a manager reads the
+        # table when it opens -- so the cached one, opened on the old table,
+        # must not go on writing.  It is replaced by one opened on the table
+        # as it now is, rows and all.  manager_cache is a plain attribute of
+        # DBBinder; evicting just this binding leaves every other service's
+        # manager alone, which db_binder.close() would not.  Guarded because
+        # a service constructor that raises takes weewxd with it
+        # (StdEngine.loadServices shuts the started services down and
+        # re-raises); the rebuild itself is already committed.
         try:
             stale = self.engine.db_binder.manager_cache.pop(self.data_binding, None)
             if stale is not None:
@@ -588,19 +611,16 @@ class NWS(StdService):
                 data_binding=self.data_binding, initialize=True)
         except Exception as e:
             reraise_if_terminate(e)
-            log.error('Dropped table %s but could not recreate it: %s (%s).  '
-                      'The nws database is now empty; restart weewx once the '
-                      'cause is fixed and it will be rebuilt.'
-                      % (table, e, type(e)))
+            log.error('Rebuilt %s, keeping %d rows, but could not reopen it: %s '
+                      '(%s).  Restart weewx once the cause is fixed.'
+                      % (table, kept, e, type(e)))
             weeutil.logger.log_traceback(log.error, "    ****  ")
             return None
-        # Did it take?  If the freshly created table STILL does not match what
-        # we declared, the disagreement is between this check and the database
+        # Did it take?  If the rebuilt table STILL does not match what we
+        # declared, the disagreement is between this check and the database
         # backend, not between versions -- and without saying so, every
-        # restart would silently drop and recreate the table for ever.  Say it
-        # once, loudly, and carry on with a usable database rather than
-        # looping.  (sqlite is covered by a test; this is the guard for a
-        # backend whose nullability reporting we cannot exercise here.)
+        # restart would silently rebuild the table for ever.  Say it once,
+        # loudly, and carry on with a usable database rather than looping.
         after = NWS.schema_pairs(dbmanager)
         if after != self.expected_schema_pairs():
             log.error('Rebuilt %s but it still does not match this version: %s.  '
@@ -609,8 +629,7 @@ class NWS(StdService):
                       % (table, NWS.describe_schema_mismatch(
                           after, self.expected_schema_pairs())))
             return dbmanager
-        log.info('Rebuilt %s with the current schema.  The next poll of each '
-                 'forecast type will repopulate it.' % table)
+        log.info('Rebuilt %s with the current schema, keeping %d rows.' % (table, kept))
         return dbmanager
 
     @staticmethod

@@ -34,7 +34,7 @@ import threading
 import time
 import types
 
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 os.environ['TZ'] = 'America/Los_Angeles'
@@ -347,6 +347,235 @@ class TestStaleSchema:
         NWS(StdEngine(config), config)
         assert self._nullable(db_file, 'shortForecast')
 
+    @staticmethod
+    def _old_table_with_history(db_file: str, columns: List[Tuple[str, str]]) -> List[Tuple[Any, ...]]:
+        """An old-schema table holding what a running station holds: several
+        generations of every type, as saves over days leave them.  Returns
+        the rows, in column order, for comparison after the rebuild."""
+        names = [name for name, _ in columns]
+        rows = []
+        for interval in (60, 720, 0):
+            for generation in range(4):
+                generated = 1796000000 + generation * 3600 + interval
+                for number in range(3):
+                    row = dict.fromkeys(names)
+                    row.update(dateTime=generated + 300, interval=interval,
+                               latitude=LATITUDE, longitude=LONGITUDE, usUnits=1,
+                               generatedTime=generated, number=number,
+                               startTime=float(generated + number * 3600),
+                               endTime=float(generated + (number + 1) * 3600),
+                               isDaytime=1, outTemp=50.0 + number, iconUrl='',
+                               shortForecast='Sunny %d' % number,
+                               name='period %d' % number)
+                    rows.append(tuple(row[n] for n in names))
+        conn = sqlite3.connect(db_file)
+        try:
+            conn.execute('CREATE TABLE archive (%s)'
+                         % ', '.join('%s %s' % c for c in columns))
+            conn.executemany('INSERT INTO archive VALUES (%s)' % ', '.join('?' * len(names)),
+                             rows)
+            conn.commit()
+        finally:
+            conn.close()
+        return rows
+
+    @staticmethod
+    def _rows(db_file: str, names: List[str]) -> List[Tuple[Any, ...]]:
+        conn = sqlite3.connect(db_file)
+        try:
+            return sorted(conn.execute('SELECT %s FROM archive' % ', '.join(names)),
+                          key=repr)
+        finally:
+            conn.close()
+
+    def test_a_rebuild_keeps_every_row(self, tmp_path, caplog):
+        """The rows are history, not a cache: every generation is kept for
+        days_to_keep, and a skin may compare past forecasts with what the
+        station recorded.  6.1.3's rebuild dropped them all."""
+        read_dir = str(tmp_path / 'forecasts')
+        os.mkdir(read_dir)
+        write_forecast_files(read_dir, alerts=make_alerts_json(make_alert()))
+        db_file = str(tmp_path / 'nws.sdb')
+        columns = [(name, 'STRING NOT NULL' if name == 'shortForecast' else spec)
+                   for name, spec in nws_module.table]
+        self._old_table_with_history(db_file, columns)
+        names = [name for name, _ in columns]
+        before = self._rows(db_file, names)     # as sqlite reads them back
+
+        config = make_config(db_file, read_dir)
+        with caplog.at_level(logging.INFO):
+            nws = NWS(StdEngine(config), config)
+        assert nws.cfg is not None
+        assert self._nullable(db_file, 'shortForecast')
+        assert self._rows(db_file, names) == before
+        assert 'keeping %d rows' % len(before) in caplog.text
+        conn = sqlite3.connect(db_file)
+        try:
+            tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        finally:
+            conn.close()
+        assert tables == ['archive'], 'only the rebuilt table may remain'
+
+    def test_a_column_the_new_schema_adds_starts_null(self, tmp_path):
+        """A table from before 6.1.2, which had no areaDesc, response or
+        parameters, keeps its rows; the new columns are NULL in them."""
+        read_dir = str(tmp_path / 'forecasts')
+        os.mkdir(read_dir)
+        write_forecast_files(read_dir, alerts=make_alerts_json(make_alert()))
+        db_file = str(tmp_path / 'nws.sdb')
+        added = ('areaDesc', 'response', 'parameters')
+        columns = [(name, spec) for name, spec in nws_module.table if name not in added]
+        self._old_table_with_history(db_file, columns)
+        names = [name for name, _ in columns]
+        before = self._rows(db_file, names)
+
+        config = make_config(db_file, read_dir)
+        NWS(StdEngine(config), config)
+        assert self._rows(db_file, names) == before
+        assert set(self._rows(db_file, list(added))) == {(None, None, None)}
+
+    def test_a_row_the_new_schema_cannot_hold_is_counted_not_fatal(self, tmp_path, caplog):
+        """A row that breaks a constraint of the new table is left behind,
+        and the log says how many; every other row is kept."""
+        read_dir = str(tmp_path / 'forecasts')
+        os.mkdir(read_dir)
+        write_forecast_files(read_dir, alerts=make_alerts_json(make_alert()))
+        db_file = str(tmp_path / 'nws.sdb')
+        # Old: shortForecast NOT NULL (so the schema is stale) and outTemp
+        # nullable, with one row holding a null outTemp the new table refuses.
+        columns = [(name, 'STRING NOT NULL' if name == 'shortForecast'
+                    else 'FLOAT' if name == 'outTemp' else spec)
+                   for name, spec in nws_module.table]
+        before = self._old_table_with_history(db_file, columns)
+        conn = sqlite3.connect(db_file)
+        try:
+            conn.execute('UPDATE archive SET outTemp = NULL WHERE rowid = 1')
+            conn.commit()
+        finally:
+            conn.close()
+
+        config = make_config(db_file, read_dir)
+        with caplog.at_level(logging.INFO):
+            NWS(StdEngine(config), config)
+        names = [name for name, _ in columns]
+        assert len(self._rows(db_file, names)) == len(before) - 1
+        assert '1 of its %d rows do not fit' % len(before) in caplog.text
+
+    def _stale_database(self, tmp_path) -> Tuple[str, str, List[str], List[Tuple[Any, ...]]]:
+        """A 6.1.2 database with history, and the forecast files to start on."""
+        read_dir = str(tmp_path / 'forecasts')
+        os.mkdir(read_dir)
+        write_forecast_files(read_dir, alerts=make_alerts_json(make_alert()))
+        db_file = str(tmp_path / 'nws.sdb')
+        columns = [(name, 'STRING NOT NULL' if name == 'shortForecast' else spec)
+                   for name, spec in nws_module.table]
+        self._old_table_with_history(db_file, columns)
+        names = [name for name, _ in columns]
+        return read_dir, db_file, names, self._rows(db_file, names)
+
+    @staticmethod
+    def _tables(db_file: str) -> List[str]:
+        conn = sqlite3.connect(db_file)
+        try:
+            return sorted(r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+        finally:
+            conn.close()
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _rename_fails(exc: BaseException) -> Iterator[None]:
+        """The rebuild's LAST step raises, after the old table is already
+        dropped inside the transaction: the worst moment to fail."""
+        real = weedb.sqlite.Cursor.execute
+        def execute(self, *args, **kwargs):
+            if args and str(args[0]).startswith('ALTER TABLE'):
+                raise exc
+            return real(self, *args, **kwargs)
+        with mock.patch.object(weedb.sqlite.Cursor, 'execute', execute):
+            yield
+
+    def test_a_failed_rebuild_leaves_the_old_table_whole(self, tmp_path, caplog):
+        """Any failure rolls the whole rebuild back -- create, copy, drop and
+        rename are one transaction -- so the old table is there as it was,
+        and the next start rebuilds it."""
+        read_dir, db_file, names, before = self._stale_database(tmp_path)
+        config = make_config(db_file, read_dir)
+        with self._rename_fails(OSError('disk full')), caplog.at_level(logging.INFO):
+            nws = NWS(StdEngine(config), config)
+        assert getattr(nws, 'cfg', None) is None, 'the extension stays inert'
+        assert 'It is unchanged, rows and all' in caplog.text
+        assert 'Rebuilt archive' not in caplog.text
+        assert self._tables(db_file) == ['archive']
+        assert not self._nullable(db_file, 'shortForecast'), 'still the OLD table'
+        assert self._rows(db_file, names) == before
+
+        nws = NWS(StdEngine(config), config)        # the next start
+        assert nws.cfg is not None
+        assert self._nullable(db_file, 'shortForecast')
+        assert self._rows(db_file, names) == before
+
+    def test_a_shutdown_mid_rebuild_leaves_the_old_table_whole(self, tmp_path):
+        """weewxd's Terminate can arrive anywhere on the main thread.  It
+        passes through, and the transaction rolls back as it goes."""
+        read_dir, db_file, names, before = self._stale_database(tmp_path)
+        config = make_config(db_file, read_dir)
+        with weewxd_running(), self._rename_fails(Terminate()), pytest.raises(Terminate):
+            NWS(StdEngine(config), config)
+        assert self._tables(db_file) == ['archive']
+        assert not self._nullable(db_file, 'shortForecast')
+        assert self._rows(db_file, names) == before
+
+    def test_a_table_in_the_way_does_not_block_the_rebuild(self, tmp_path):
+        """A table already named archive_new would otherwise make every
+        start's rebuild fail on the CREATE."""
+        read_dir, db_file, names, before = self._stale_database(tmp_path)
+        conn = sqlite3.connect(db_file)
+        try:
+            conn.execute('CREATE TABLE archive_new (dateTime INTEGER)')
+            conn.commit()
+        finally:
+            conn.close()
+        config = make_config(db_file, read_dir)
+        nws = NWS(StdEngine(config), config)
+        assert nws.cfg is not None
+        assert self._tables(db_file) == ['archive']
+        assert self._rows(db_file, names) == before
+
+    def test_a_failed_reopen_keeps_the_rebuilt_rows(self, tmp_path, monkeypatch):
+        """The rebuild is committed before the manager is reopened, so a
+        reopen that fails costs this run, never the rows."""
+        read_dir, db_file, names, before = self._stale_database(tmp_path)
+        config = make_config(db_file, read_dir)
+        engine = StdEngine(config)
+        real = engine.db_binder.get_manager
+        calls = []
+        def second_call_fails(*args, **kwargs):
+            calls.append(1)
+            if len(calls) > 1:
+                raise OSError('disk full')
+            return real(*args, **kwargs)
+        monkeypatch.setattr(engine.db_binder, 'get_manager', second_call_fails)
+        nws = NWS(engine, config)
+        assert len(calls) == 2, 'the reopen must have been attempted'
+        assert getattr(nws, 'cfg', None) is None
+        assert self._nullable(db_file, 'shortForecast'), 'the rebuild is committed'
+        assert self._rows(db_file, names) == before
+
+    def test_the_reopened_manager_sees_the_kept_rows(self, tmp_path):
+        """The manager opened on the old table is closed and replaced by one
+        opened on the rebuilt table, so what the binder hands out from then on
+        describes the table as it now is."""
+        read_dir, db_file, names, before = self._stale_database(tmp_path)
+        config = make_config(db_file, read_dir)
+        engine = StdEngine(config)
+        old = engine.db_binder.get_manager('nws_binding', initialize=True)
+        nws = NWS(engine, config)
+        dbm = nws.engine.db_binder.get_manager(nws.data_binding)
+        assert dbm is not old, 'the manager opened on the old table is still in use'
+        assert old.std_unit_system is None, 'the old manager was not closed'
+        assert dbm.std_unit_system == 1
+        assert dbm.lastGoodStamp() == max(row[0] for row in before)
+
     def test_an_alert_with_no_onset_survives_the_round_trip(self, tmp_path):
         """The end-to-end case that had no test before, which is why the bug
         lived: intake, schema and read never met in one assertion."""
@@ -396,12 +625,11 @@ class TestStaleSchema:
         assert nws.cfg is not None
 
     def test_a_failed_recreate_does_not_take_weewxd_down(self, tmp_path, caplog):
-        """At this point the table is already GONE.  A service constructor
-        that raises takes weewxd with it -- StdEngine.loadServices shuts the
-        started services down and re-raises -- so an unguarded recreate would
-        leave the operator with no forecast table AND no WeeWX.  Failing back
-        to a logged error and an inert extension is what 6.0 did in the same
-        situation.
+        """The rebuild is committed; reopening it fails.  A service
+        constructor that raises takes weewxd with it -- StdEngine.loadServices
+        shuts the started services down and re-raises -- so an unguarded
+        reopen would cost the operator their WeeWX.  Failing back to a logged
+        error and an inert extension is what 6.0 did in the same situation.
         """
         read_dir = str(tmp_path / 'forecasts')
         os.mkdir(read_dir)
@@ -417,7 +645,7 @@ class TestStaleSchema:
         def flaky(binder, data_binding='wx_binding', initialize=False):
             if data_binding == 'nws_binding':
                 seen['n'] += 1
-                if seen['n'] > 1:          # the re-open AFTER the drop
+                if seen['n'] > 1:          # the reopen AFTER the rebuild
                     raise weedb.OperationalError('attempt to write a readonly database')
             return real(binder, data_binding=data_binding, initialize=initialize)
 
@@ -425,7 +653,7 @@ class TestStaleSchema:
             with caplog.at_level(logging.ERROR):
                 NWS(engine, config)        # must not raise
 
-        assert 'could not recreate it' in caplog.text
+        assert 'could not reopen it' in caplog.text
         assert 'readonly database' in caplog.text
 
     def test_a_current_table_is_left_alone(self, tmp_path):

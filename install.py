@@ -114,7 +114,7 @@ def loader():
 class NWSInstaller(ExtensionInstaller):
     def __init__(self):
         super(NWSInstaller, self).__init__(
-            version="6.1.3",
+            version="6.1.4",
             name='nws',
             description='Fetch NWS Hourly Forecast.',
             author="John A Kline",

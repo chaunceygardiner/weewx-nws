@@ -128,26 +128,31 @@ stopped weewxd altogether.
 ## `The nws database has an old schema; rebuilding it`
 
 ```
-INFO user.nws: The nws database has an old schema (startTime is NOT NULL and should be nullable, endTime is NOT NULL and should be nullable); rebuilding it.
-INFO user.nws: Rebuilt archive with the current schema.  The next poll of each forecast type will repopulate it.
+INFO user.nws: The nws database has an old schema (shortForecast is NOT NULL and should be nullable); rebuilding it.
+INFO user.nws: Rebuilt archive with the current schema, keeping 24816 rows.
 ```
 
 Not a problem, and nothing to do.  The database was created by an older release whose
-schema differed; there is no migration, so weewx-nws drops the table and lets WeeWX
-recreate it from the current schema.  Nothing is lost that the next poll does not replace —
-no page reads a row older than the current forecast.  You will see this once, on the first
-start after an upgrade that changed the schema.
+schema differed, so weewx-nws builds a new table from the current schema beside the old one,
+copies the rows across, and swaps it in, all in one transaction.  You will see this once, on
+the first start after an upgrade that changed the schema.  6.1 through 6.1.3 dropped the old
+rows instead, and said "The next poll of each forecast type will repopulate it."
+
+A column the current schema no longer has is not copied.  A row the new schema cannot hold
+is left behind, and the log says how many:
+`Rebuilt archive: 3 of its 24816 rows do not fit the current schema and were dropped.`
 
 Before 6.1 this was an error telling you to delete `nws.sdb` yourself, and the extension
 did nothing at all — no polling, no saving, no tags — until you did.
 
-If the rebuild itself cannot be done, that *is* an error, and the old advice applies:
+If the rebuild itself cannot be done, that *is* an error.  The old table is left exactly as
+it was, and the rebuild is tried again at the next start:
 
 ```
-ERROR user.nws: Could not drop table archive to rebuild it: ...  Delete the nws database by hand and restart weewx.
+ERROR user.nws: Could not rebuild table archive: ...  It is unchanged, rows and all, and the rebuild will be tried again at the next start.  If it keeps failing, delete the nws database by hand and restart weewx.
 ```
 
-Stop WeeWX, delete `nws.sdb` (it sits with the weather archive — commonly `/var/lib/weewx/`
+If it keeps failing, stop WeeWX, delete `nws.sdb` (it sits with the weather archive — commonly `/var/lib/weewx/`
 on a package install, `~/weewx-data/archive/` on a pip one), and start it again.  See
 [Upgrading](upgrading.md).
 

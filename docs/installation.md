@@ -20,8 +20,8 @@ weewx-nws requires Python 3.9 or later, WeeWX 5, and the python
 
 {: .note }
 Upgrading from an earlier release?  There is nothing to do about the database.  The schema
-has changed several times and there is no migration, but since 6.1 weewx-nws notices an old
-one at startup and rebuilds it — the next poll refills it.  See [Upgrading](upgrading.md).
+has changed several times, but since 6.1 weewx-nws notices an old one at startup and
+rebuilds it, keeping its rows.  See [Upgrading](upgrading.md).
 
 ## 1. Install the prerequisites
 

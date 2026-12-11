@@ -1,5 +1,17 @@
 # weewx-nws change history
 
+## 6.1.4 12/10/2026
+- A schema rebuild keeps the database's rows.  Since 6.1 weewx-nws has
+  rebuilt an old database by itself at startup, but through 6.1.3 it did
+  so by dropping the table, which threw away every forecast and alert kept
+  for days_to_keep.  Only the current forecast and alerts came back with
+  the next poll.  A skin that reads the older forecasts, to compare them
+  with what the station then recorded, lost its history.  Now the new table
+  is built beside the old one and the rows are copied across, all in one
+  transaction, so a failure part way leaves the old table as it was; a
+  column the new schema adds starts out empty.  Stations that already
+  upgraded through 6.1 to 6.1.3 do not get their dropped rows back.
+
 ## 6.1.3 12/10/2026
 - An alert that NWS sends without a description is now shown.  Before, the
   whole reply was refused, along with every other alert in it.  NWS does

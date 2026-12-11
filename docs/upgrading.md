@@ -25,17 +25,25 @@ Before you do, four things are worth checking.
 ## Do you need to delete `nws.sdb`?
 
 **No — not since 6.1.**  The database schema has changed several times over the extension's
-life and there is no migration, but weewx-nws now notices an old one at startup and rebuilds
-the table itself:
+life, but weewx-nws now notices an old one at startup and rebuilds the table itself,
+copying the rows across:
 
 ```
-INFO user.nws: The nws database has an old schema (startTime is NOT NULL and should be nullable, endTime is NOT NULL and should be nullable); rebuilding it.
-INFO user.nws: Rebuilt archive with the current schema.  The next poll of each forecast type will repopulate it.
+INFO user.nws: The nws database has an old schema (shortForecast is NOT NULL and should be nullable); rebuilding it.
+INFO user.nws: Rebuilt archive with the current schema, keeping 24816 rows.
 ```
 
-Nothing is lost that the next poll does not replace.  The database holds the current
-forecast and the current alerts; no page ever reads a row older than that, and the three
-pollers refill it within seconds of a restart.
+The rows are kept because they are history, not just the current forecast: every
+generation is kept for `days_to_keep`, and a skin may read the older ones, to compare past
+forecasts with what the station recorded.  A column the new schema adds starts out empty in
+the old rows; a column it no longer has is not copied; and a row that no longer fits the
+schema is dropped and counted in the log (see
+[Troubleshooting](troubleshooting.md#the-nws-database-has-an-old-schema-rebuilding-it)).
+
+{: .important }
+6.1 through 6.1.3 dropped the old rows instead.  A station that upgraded through one of those
+releases kept only the forecast and alerts that its next poll fetched, and its history
+regrows from there.
 
 Before 6.1 this was your job.  weewx-nws logged `You must delete the nws.sdb database and
 restart weewx` and then did nothing at all — no polling, no saving, no tags — until you
@@ -43,8 +51,8 @@ deleted the file by hand.
 
 {: .note }
 If you are upgrading *to* 6.1 from any earlier release, there is still nothing to do: 6.1's
-own startup does the rebuild.  Should the drop ever fail — a permissions problem, say — it
-says so and names the database, and deleting it by hand remains the fallback.
+own startup does the rebuild.  Should it ever fail — a permissions problem, say — it says so
+and names the database, and deleting it by hand remains the fallback.
 
 ## WeeWX 5 and Python 3.9
 
@@ -81,6 +89,10 @@ consequences:
   or delete a line to hand the choice back to the extension.
 
 ## Notable changes for existing stations
+
+**6.1.4** — a schema rebuild keeps the database's rows; 6.1 through 6.1.3 dropped them.
+Coming from 6.1.2 or earlier, install 6.1.4 rather than 6.1.3 and your forecast history
+survives the upgrade.  See [Do you need to delete `nws.sdb`?](#do-you-need-to-delete-nwssdb).
 
 **6.1.3** — an alert NWS sends without a description or a headline is now kept instead of
 being refused along with every other alert in the same reply.  `headline` and
