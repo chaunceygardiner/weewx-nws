@@ -1,6 +1,33 @@
 # weewx-nws change history
 
-## 6.1.3 (pending)
+## 6.1.3 12/10/2026
+- An alert that NWS sends without a description is now shown.  Before, the
+  whole reply was refused, along with every other alert in it.  NWS does
+  this on some short closing updates: a Coastal Flood Advisory's "will
+  expire at 2 PM" update did it twice, on 11/01 and 12/09.  Through 6.1.2,
+  each poll for as long as NWS kept sending that update refused the whole
+  reply, so no alert in it reached the page, new or old.  An alert without
+  a headline is now kept the same way, since CAP makes the headline
+  optional.  So `headline` and `description` from `$nwsforecast.alerts()`
+  can now be `None`, and the sample report's alert card leaves out a line
+  it has nothing for.  This is a schema change, and there is nothing to
+  do: the database rebuilds itself on the first start.
+- The sanity checks now look at every field they list.  Where a field is
+  allowed to be null, a null one used to end the check for the fields
+  after it, so an alert with no onset had its end time accepted without
+  being checked.
+- An alert's parameters can no longer cost the alert.  A missing, null or
+  malformed parameters object is taken as empty.  In the NWSheadline
+  banner, a single string instead of a list is taken whole (it was stored
+  letter by letter, "H, E, A, T, ..."), and an entry that is not text is
+  passed over instead of dropping the alert; the check meant for the
+  banner looked under the wrong name and never ran.  An expiredReferences
+  entry that is not text is passed over, where a null one used to lose the
+  references after it, so the alert they replaced stayed on the page.
+- weewxd's shutdown is recognized by its class, taken from the running
+  weewxd, instead of by the class's name.  Another library's exception
+  that happened to be called Terminate would have been mistaken for the
+  shutdown.
 - In the dark theme, the lines between things and the outlines of the
   controls are as visible as they are in light.  The rules between the 7 Day
   rows and the Hourly rows, the underlines of both column heads and of the

@@ -64,7 +64,7 @@ if 'user' not in sys.modules:
     sys.modules['user.nws'] = nws_module
     sys.modules['user.nwsskin'] = nwsskin_module
 
-from test_nws import load_fixture, make_alert, make_alerts_json
+from test_nws import live_text_free_reply, load_fixture, make_alert, make_alerts_json
 from test_nws_service import freshen, make_config, write_forecast_files
 
 SKINS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'skins')
@@ -587,6 +587,45 @@ class TestEndedAlertsAreNotRendered:
         assert 'Ended Warning' not in page
         assert page.count('<section class="alert') == 1
         assert 'in effect' in page
+
+
+@pytest.fixture(scope='module')
+def textless_page(tmp_path_factory):
+    """The alerts page for two alerts NWS sent without text: the real Coastal
+    Flood Advisory Update of 2026-12-09 (no description, no instruction), and
+    a made-up one with no headline of either kind as well."""
+    real = live_text_free_reply()['features'][0]
+    bare = make_alert(id='urn:oid:bare.1', event='Beach Hazards Statement',
+                      headline=None, description=None, instruction=None)
+    return render_skin(tmp_path_factory.mktemp('textless'),
+                       freshen(load_fixture('one_hour.json')),
+                       freshen(load_fixture('twelve_hour.json')),
+                       make_alerts_json(real, bare))['alerts.html']
+
+class TestAlertsWithoutText:
+    """Each card shows what its alert carries and draws nothing for the rest."""
+
+    def test_both_cards_are_on_the_page(self, textless_page):
+        page = textless_page
+        assert_fully_rendered(page, 'alerts.html')
+        assert page.count('<section class="alert') == 2
+        assert 'Coastal Flood Advisory' in page
+        assert 'Beach Hazards Statement' in page
+
+    def test_the_real_one_carries_what_it_has(self, textless_page):
+        page = textless_page
+        assert 'Coastal Flood Advisory Will Expire At 2 PM PST This Afternoon' in page
+        assert 'Coastal Flood Advisory issued December 9' in page    # sub-headline
+
+    def test_nothing_is_drawn_for_what_is_missing(self, textless_page):
+        page = textless_page
+        assert 'None' not in page
+        assert 'What to do' not in page
+        assert '<p class="aline"></p>' not in page
+        assert '<p class="asub"></p>' not in page
+        assert '<div class="asecs"></div>' not in page
+        # One headline line, the real alert's; the bare one has none at all.
+        assert page.count('<p class="aline">') == 1
 
 
 class TestDayTabsAndCharts:

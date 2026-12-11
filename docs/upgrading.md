@@ -82,6 +82,12 @@ consequences:
 
 ## Notable changes for existing stations
 
+**6.1.3** — an alert NWS sends without a description or a headline is now kept instead of
+being refused along with every other alert in the same reply.  `headline` and
+`description` can therefore be `None`; see [Alert fields](fields.md#alert-fields).  A
+missing or malformed `parameters` no longer costs the alert either.  The database
+rebuilds itself on the first start, as described above.
+
 **6.1.2** — alerts keep three more fields NWS sends: `areaDesc`, the areas an alert covers;
 `response`, CAP's recommended action; and `parameters`, NWS's own parameters for the alert.
 See [Alert fields](fields.md#alert-fields).  It is a schema change, and there is nothing to

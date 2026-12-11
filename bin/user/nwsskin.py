@@ -1258,6 +1258,10 @@ class NWSSkin(SearchList):
             else:
                 body += '<div class="alead">%s</div>' % inner
 
+        # No description, no box: its top rule would sit right over the
+        # footer's and draw two lines with nothing between them.
+        sections = '<div class="asecs">%s</div>' % body if body else ''
+
         # Four alerts in five carry no instruction; they get no empty
         # callout.  The text is teletype-wrapped like the description, so it
         # is reflowed by the same rule rather than dumped as one run-on.
@@ -1271,12 +1275,17 @@ class NWSSkin(SearchList):
         else:
             todo = ''
 
+        # CAP makes the headline optional, and since 6.1.3 an alert without
+        # one is kept.  The event name already heads the card, so a missing
+        # line is left out rather than drawn empty.
         if alert['nwsHeadline']:
             headline = NWSSkin.esc(tags.nice_caps(alert['nwsHeadline']))
-            sub = '<p class="asub">%s</p>' % NWSSkin.esc(alert['headline'])
+            sub = ('<p class="asub">%s</p>' % NWSSkin.esc(alert['headline'])
+                   if alert['headline'] else '')
         else:
             headline = NWSSkin.esc(alert['headline'])
             sub = ''
+        aline = '<p class="aline">%s</p>' % headline if headline else ''
 
         response = alert['response']
         respchip = ('<span class="respchip">%s</span>'
@@ -1308,8 +1317,8 @@ class NWSSkin(SearchList):
             '<span class="aevent">%s</span>'
             '<span class="badge %s">%s</span>'
             '<span class="anote" data-ends-text="%s">%s</span></h2>'
-            '<p class="aline">%s</p>%s%s%s'
-            '<div class="asecs">%s</div>%s'
+            '%s%s%s%s'
+            '%s%s'
             '<p class="ameta">%s &middot; %s &middot; %s certainty &middot; '
             '%s urgency &middot; issued %s</p>'
             '</section>'
@@ -1324,8 +1333,8 @@ class NWSSkin(SearchList):
             # urgency stay there, being genuinely secondary.
             % (NWSSkin.esc(severity.lower()), attrs, NWSSkin.esc(severity), respchip,
                NWSSkin.esc(alert['event']),
-               badge_cls, badge, ends_text, note, headline, sub, covers, window,
-               body, todo, NWSSkin.esc(alert['senderName']),
+               badge_cls, badge, ends_text, note, aline, sub, covers, window,
+               sections, todo, NWSSkin.esc(alert['senderName']),
                NWSSkin.esc(alert['messageType']),
                NWSSkin.esc(alert['certainty']), NWSSkin.esc(alert['urgency']),
                NWSSkin.stamp(alert['effective'])))

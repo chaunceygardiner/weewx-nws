@@ -134,7 +134,11 @@ see [Alert semantics](#alert-semantics).
 
 Two of the CAP fields are worth reading before you design a page around them.
 `nwsHeadline` is the upper-case banner NWS writes and **it can be missing**, in which case
-`headline` is the sentence to fall back on.  And `description` and `instructions` are long,
+`headline` is the sentence to fall back on.  CAP makes `headline` optional too, so both can
+be missing, and then `event` is all there is to name the alert.  `description` can be
+missing as well: NWS sends none on some short closing updates.  Any
+of them missing is `None`.  A bare `$alert.headline` then prints nothing, leaving whatever
+element you wrapped it in empty, so test before printing.  And `description` and `instructions` are long,
 multi-paragraph plain text with real newlines in them, which do not become markup on their
 own.
 

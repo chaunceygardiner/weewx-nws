@@ -23,6 +23,7 @@ path -- no test talks to the real NWS.  HTTP behavior (304/404/sanity reject)
 is tested against a fake requests.Session.
 """
 
+import contextlib
 import datetime
 import json
 import logging
@@ -31,8 +32,9 @@ import sqlite3
 import sys
 import threading
 import time
+import types
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 from unittest import mock
 
 os.environ['TZ'] = 'America/Los_Angeles'
@@ -56,7 +58,37 @@ from weewx.engine import StdEngine
 import nws as nws_module
 from nws import Configuration, ForecastType, NWS, NWSForecastVariables, NWSPoller
 
-from test_nws import load_fixture, make_alert, make_alerts_json
+from test_nws import live_text_free_reply, load_fixture, make_alert, make_alerts_json
+
+class Terminate(Exception):
+    """Stands in for weewxd's shutdown exception: installed as the running
+    weewxd's class for a test's duration by weewxd_running.  A service does
+    not import weewxd, and neither does its test."""
+
+class Impostor(Exception):
+    """Another module's class that happens to be called Terminate."""
+Impostor.__name__ = 'Terminate'
+
+@contextlib.contextmanager
+def weewxd_running(where: str = 'weewxd') -> Iterator[None]:
+    """A weewxd whose Terminate is this file's, in sys.modules under
+    `where`: 'weewxd' as the console script has it, '__main__' as the
+    script launch (the fleet's) has it."""
+    if where == '__main__':
+        with mock.patch.object(sys.modules['__main__'], 'Terminate', Terminate, create=True):
+            yield
+        return
+    if 'weewxd' in sys.modules:           # the real one, imported by a test
+        with mock.patch.object(sys.modules['weewxd'], 'Terminate', Terminate, create=True):
+            yield
+        return
+    module = types.ModuleType('weewxd')
+    setattr(module, 'Terminate', Terminate)
+    sys.modules['weewxd'] = module
+    try:
+        yield
+    finally:
+        del sys.modules['weewxd']
 
 LATITUDE = '37.431495'
 LONGITUDE = '-122.110937'
@@ -293,6 +325,28 @@ class TestStaleSchema:
         # And it is usable: the whole point is that the operator does nothing.
         assert nws.cfg is not None
 
+    def test_a_6_1_2_table_is_rebuilt(self, tmp_path):
+        """The upgrade every 6.1.2 station makes: shortForecast was NOT NULL
+        until an alert could arrive without a headline."""
+        read_dir = str(tmp_path / 'forecasts')
+        os.mkdir(read_dir)
+        write_forecast_files(read_dir, alerts=make_alerts_json(make_alert()))
+        db_file = str(tmp_path / 'nws.sdb')
+        columns = [(name, 'STRING NOT NULL' if name == 'shortForecast' else spec)
+                   for name, spec in nws_module.table]
+        conn = sqlite3.connect(db_file)
+        try:
+            conn.execute('CREATE TABLE archive (%s)'
+                         % ', '.join('%s %s' % c for c in columns))
+            conn.commit()
+        finally:
+            conn.close()
+        assert not self._nullable(db_file, 'shortForecast')
+
+        config = make_config(db_file, read_dir)
+        NWS(StdEngine(config), config)
+        assert self._nullable(db_file, 'shortForecast')
+
     def test_an_alert_with_no_onset_survives_the_round_trip(self, tmp_path):
         """The end-to-end case that had no test before, which is why the bug
         lived: intake, schema and read never met in one assertion."""
@@ -391,6 +445,51 @@ class TestStaleSchema:
         # Second startup against the same, current, database.
         NWS(StdEngine(config), config)
         assert db_count(nws, ForecastType.ALERTS) == 1, 'the rows were destroyed'
+
+
+class TestAlertsWithoutText:
+    """An alert with no description, instruction or headline is shown, not
+    thrown away with every other alert in the reply.
+
+    NWS sent the station a null description and instruction on a Coastal
+    Flood Advisory's closing Update, on 2026-11-01 and again on 2026-12-09,
+    and request_forecast refused the reply on every poll for the alert's whole
+    life.  These run that real reply through each layer it crosses: the
+    request, the save, the read and the tags.
+    """
+
+    def test_the_request_that_was_refused_now_returns_the_reply(self, fake_session):
+        fake_session.response = FakeResponse(200, live_text_free_reply())
+        retry, j = NWSPoller.request_forecast(make_cfg(), ForecastType.ALERTS)
+        assert j is not None, 'the reply was rejected'
+        assert retry is True
+
+    @staticmethod
+    def _tags_for(tmp_path, alerts: Dict[str, Any]) -> NWSForecastVariables:
+        read_dir = str(tmp_path / 'forecasts')
+        os.mkdir(read_dir)
+        write_forecast_files(read_dir, alerts=alerts)
+        db_file = str(tmp_path / 'nws.sdb')
+        config = make_config(db_file, read_dir)
+        nws = NWS(StdEngine(config), config)
+        populate_and_save(nws, ForecastType.ALERTS)
+        return NWSForecastVariables(FakeGenerator(config))
+
+    def test_no_description_reaches_the_tags_as_none(self, tmp_path):
+        [alert] = self._tags_for(tmp_path, live_text_free_reply()).alerts()
+        assert alert['event'] == 'Coastal Flood Advisory'
+        assert alert['description'] is None
+        assert alert['instructions'] is None
+        assert alert['headline'].startswith('Coastal Flood Advisory issued')
+        assert alert['nwsHeadline'] == 'COASTAL FLOOD ADVISORY WILL EXPIRE AT 2 PM PST THIS AFTERNOON'
+
+    def test_no_headline_reaches_the_tags_as_none(self, tmp_path):
+        """The column held NOT NULL through 6.1.2, so this one needs the
+        schema too: the intake admitting it is not enough on its own."""
+        [alert] = self._tags_for(tmp_path, live_text_free_reply(headline=None)).alerts()
+        assert alert['event'] == 'Coastal Flood Advisory'
+        assert alert['headline'] is None
+        assert alert['description'] is None
 
 
 class TestNonSqliteBinding:
@@ -708,18 +807,15 @@ class TestRequestUrls:
         fake_session.response = FakeResponse(404, {'title': 'Data Unavailable', 'status': 404})
         assert NWSPoller.request_urls(make_cfg()) == False
 
-    # weewxd stops by raising Terminate (recognized by name -- weewxd runs as
-    # __main__ so the class can't be imported) from its SIGTERM handler inside
+    # weewxd stops by raising its Terminate from its SIGTERM handler inside
     # whatever the main thread is executing.  request_urls runs on the main
     # thread at engine startup: its broad handler must re-raise Terminate...
     def test_terminate_escapes(self, monkeypatch):
-        class Terminate(Exception):
-            pass
         class TerminatingSession:
             def get(self, url: str, headers: Dict[str, str], timeout: int) -> FakeResponse:
                 raise Terminate()
         monkeypatch.setattr(requests, 'Session', TerminatingSession)
-        with pytest.raises(Terminate):
+        with weewxd_running(), pytest.raises(Terminate):
             NWSPoller.request_urls(make_cfg())
 
     # ...while an ordinary unexpected exception is still swallowed (logged,
@@ -730,6 +826,56 @@ class TestRequestUrls:
                 raise ValueError('boom')
         monkeypatch.setattr(requests, 'Session', FailingSession)
         assert NWSPoller.request_urls(make_cfg()) == False
+
+
+class TestTheShutdownGoesThrough:
+    """reraise_if_terminate asks the RUNNING weewxd for its Terminate class:
+    __main__ when weewxd.py runs as a script (the fleet's launch), weewxd
+    under the console script.  Through 6.1.2 it matched the class NAME, so
+    any library's exception called Terminate would have been taken for the
+    shutdown."""
+
+    def test_the_running_weewxds_terminate_is_reraised(self):
+        for where in ('__main__', 'weewxd'):
+            with weewxd_running(where):
+                with pytest.raises(Terminate):
+                    nws_module.reraise_if_terminate(type('Subclass', (Terminate,), {})())
+                assert nws_module.reraise_if_terminate(Impostor()) is None
+                assert nws_module.reraise_if_terminate(ValueError('Terminate')) is None
+
+    def test_nothing_is_the_shutdown_with_no_weewxd_running(self):
+        """weectl report run, or a test with no weewxd: nothing raises it.
+        Any weewxd another test loaded is hidden for the duration rather
+        than skipped over, so the test runs whatever order pytest picks.
+        Only weewxd is taken out and put back: restoring all of sys.modules
+        empties it for an instant, under the pollers' threads."""
+        saved = sys.modules.pop('weewxd', None)
+        try:
+            assert nws_module.reraise_if_terminate(Terminate()) is None
+        finally:
+            if saved is not None:
+                sys.modules['weewxd'] = saved
+
+    def test_the_installed_weewxds_terminate_is_the_shutdown(self):
+        """Against the real thing, not the stand-in: the venv's weewxd,
+        imported, defines the class weewxd's main loop catches, and
+        reraise_if_terminate re-raises it.  A WeeWX release that moved or
+        renamed the class would otherwise return the extension to swallowing
+        SIGTERM with every other test green.  weewxd is unloaded again
+        afterwards if this test loaded it, so the tests after it see the
+        sys.modules they would have seen.  Only weewxd: unloading what it
+        imported too would leave a second weewx.engine behind."""
+        loaded = 'weewxd' in sys.modules
+        try:
+            import weewxd
+            assert sys.modules['weewxd'] is weewxd
+            assert issubclass(weewxd.Terminate, Exception)
+            with pytest.raises(weewxd.Terminate):
+                nws_module.reraise_if_terminate(weewxd.Terminate())
+            assert nws_module.reraise_if_terminate(Terminate()) is None
+        finally:
+            if not loaded:
+                sys.modules.pop('weewxd', None)
 
 
 class TestFetchRecordsRetry:

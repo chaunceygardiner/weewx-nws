@@ -84,8 +84,12 @@ see [Gridpoints](gridpoints.md).
    of argument with NWS's output, and it is finer than it looks: a null
    `temperatureTrend` is accepted, and so is a null *value* inside an hourly period's
    `dewpoint` or `relativeHumidity` — but a `dewpoint` or `relativeHumidity` entry that
-   is missing altogether is rejected, as is a missing or null `windSpeed`, a wind speed
-   in anything but mph, and NWS's occasional `unknown` icon.
+   is missing altogether is rejected, as is a missing or null `windSpeed` or a wind speed
+   in anything but mph.  NWS's occasional `unknown` icon is not: that period is kept and
+   drawn with an empty icon box.  An alert's `headline`, `description` and `instruction`
+   must be present but may each be null, and an alert's `onset` and `ends` likewise.  An
+   alert's `parameters` are extras: a missing or malformed one is taken as empty, and
+   the alert is kept.
 
 3. **Parse, and hold in memory.**  Parsing turns NWS's text into the fields a report reads
    — the wind speed text into one or two numbers, the compass point into degrees, times

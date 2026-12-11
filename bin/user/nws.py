@@ -74,7 +74,7 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
-WEEWX_NWS_VERSION = "6.1.2"
+WEEWX_NWS_VERSION = "6.1.3"
 
 def reraise_if_terminate(e: BaseException) -> None:
     """weewxd stops by raising Terminate from its SIGTERM signal handler --
@@ -82,10 +82,19 @@ def reraise_if_terminate(e: BaseException) -> None:
     broad exception handler on a main-thread path (NWS.__init__ runs at
     engine startup; saveForecastsToDB and its helpers run every
     END_ARCHIVE_PERIOD) must call this first and hand the exception back,
-    or weewx cannot shut down.  weewxd runs as __main__, so its Terminate
-    class cannot be imported here and is recognized by name."""
-    if type(e).__name__ == 'Terminate':
-        raise e
+    or weewx cannot shut down.
+
+    Asked of the class weewxd's own main loop catches, as the running
+    weewxd defines it: in sys.modules['__main__'] when weewxd.py runs as a
+    script, in sys.modules['weewxd'] under the console script.  (Importing
+    weewxd here would run it again and make a second class.)  Not by name --
+    a library's class called Terminate is not the shutdown.  Where neither
+    module defines one (weectl report run) nothing can raise it, and
+    nothing is re-raised."""
+    for name in ('__main__', 'weewxd'):
+        cls = getattr(sys.modules.get(name), 'Terminate', None)
+        if isinstance(cls, type) and issubclass(cls, BaseException) and isinstance(e, cls):
+            raise e
 
 if sys.version_info < (3, 9):
     raise weewx.UnsupportedFeature(
@@ -130,7 +139,9 @@ table = [
     ('windSpeed2',       'FLOAT'),            # 2nd speed if NWS windSpeed of "2 to 9 mph" form.
     ('windDir',          'FLOAT'),            # NWS windDirection
     ('iconUrl',          'STRING NOT NULL'),  # NWS icon
-    ('shortForecast',    'STRING NOT NULL'),  # For alerts, holds the headline
+    ('shortForecast',    'STRING'),           # For alerts, holds the headline -- NULLABLE since
+                                              # 6.1.3: CAP makes a headline optional.  Always set
+                                              # on a forecast.
     ('detailedForecast', 'STRING'),           # For alerts, holds the description
     ('instruction',      'STRING'),           # For alerts only, holds instructions, null for others
     ('sent',             'FLOAT'),            # For alerts, holds the sent date, null for others.
@@ -186,7 +197,7 @@ class Forecast:
     windSpeed2      : Optional[float]
     windDir         : Optional[float]
     iconUrl         : str
-    shortForecast   : str    # For alerts, holds the headline
+    shortForecast   : Optional[str] # For alerts, holds the headline (may be None)
     detailedForecast: Optional[str] # For alerts,hold the description
     instruction     : Optional[str] # For alerts only
     sent            : Optional[float] # For alerts only
@@ -1281,6 +1292,16 @@ class NWSPoller:
             return True, None
 
     @staticmethod
+    def alert_parameters(alert: Dict[str, Any]) -> Dict[str, Any]:
+        """An alert's parameters, or {} where NWS sent none, or null, or
+        something that is not an object.  They are extras -- the VTEC, the
+        NWSheadline banner, the references this alert replaces -- so a bad
+        one is never a reason to lose the alert.  Every alert in a national
+        sample of 597 (2026-12-10) carried an object."""
+        parameters = alert.get('parameters')
+        return parameters if isinstance(parameters, dict) else {}
+
+    @staticmethod
     def compose_alert_records(j, latitude: str, longitude: str) -> Iterator[Forecast]:
         log.debug('compose_alert_records: len(j[features]): %d' % len(j['features']))
         alertCount = 0
@@ -1291,14 +1312,22 @@ class NWSPoller:
             try:
                 alert = feature['properties']
                 # Keep track of ids in expiredReferences in alert[parameters].
-                if 'expiredReferences' in alert['parameters']:
-                    for expiredRef in alert['parameters']['expiredReferences']:
-                        if expiredRef is None:
-                            log.info('compose_alert_records: alert[parameters][expiredReferences] is None, unable to collect expired alert ids--error will follow: %s' % feature)
-                        split_text = expiredRef.split(',')
-                        for segment in split_text:
-                            if segment.startswith("urn:oid"):
-                                expired_ids.add(segment)
+                # NWS sends a list of strings; a bare string is a list of one,
+                # and an entry that is not text is passed over, so it cannot
+                # cost the references after it.
+                refs = NWSPoller.alert_parameters(alert).get('expiredReferences') or []
+                if isinstance(refs, str):
+                    refs = [refs]
+                elif not isinstance(refs, list):
+                    refs = []
+                for expiredRef in refs:
+                    if not isinstance(expiredRef, str):
+                        log.info('compose_alert_records: an expiredReferences entry is not text (passed over): %r: %s' % (expiredRef, feature))
+                        continue
+                    split_text = expiredRef.split(',')
+                    for segment in split_text:
+                        if segment.startswith("urn:oid"):
+                            expired_ids.add(segment)
             except Exception as e:
                 log.info('unable to collect expired alert ids due to malformed alert (skipping): %s, %s' % (feature, e))
         # Now go through the alerts again to yield the unexpired alerts.
@@ -1316,6 +1345,7 @@ class NWSPoller:
                     log.info('Malformed alert (skipping): %s' % alert)
                     continue
                 id        = alert['id']
+                parameters = NWSPoller.alert_parameters(alert)
                 effective = parse(alert['effective'], tzinfos=tzinfos).timestamp()
                 expires   = parse(alert['expires'], tzinfos=tzinfos).timestamp()
                 # Stored as the nothing NWS sent.  Substituting a message
@@ -1378,13 +1408,22 @@ class NWSPoller:
                         # but a missing one is no reason to drop the alert.
                         areaDesc         = alert.get('areaDesc'),
                         response         = alert.get('response'),
-                        parameters       = json.dumps(alert['parameters']),
+                        parameters       = json.dumps(parameters),
                         )
-                    if 'NWSheadline' in alert['parameters']:
-                        # NWS sends a LIST, and every entry is kept, in order.
-                        # Through 6.1.1 only the last survived, and an empty
-                        # list raised and dropped the whole alert.
-                        headlines = [h for h in alert['parameters']['NWSheadline'] if h]
+                    if 'NWSheadline' in parameters:
+                        # NWS sends a LIST of strings, and every entry is
+                        # kept, in order.  Through 6.1.1 only the last
+                        # survived, and an empty list raised and dropped the
+                        # whole alert.  The banner is extra, never a reason
+                        # to lose the alert: a bare string is a list of one
+                        # (joining it would spell it out letter by letter),
+                        # and anything that is not text is passed over.
+                        given = parameters['NWSheadline']
+                        if isinstance(given, str):
+                            given = [given]
+                        elif not isinstance(given, list):
+                            given = []
+                        headlines = [h for h in given if isinstance(h, str) and h]
                         record.nwsHeadline = ', '.join(headlines) if headlines else None
                     alertCount += 1
                     log.debug('compose_alert_records: yielding record %s' % record)
@@ -1421,6 +1460,11 @@ class NWSPoller:
             sub_dict = sub_dict[element]
         return sub_dict, None # subdict is actually the element
 
+    # In every check_for_*_entries below, a None that allow_none admitted
+    # moves on to the NEXT path.  Through 6.1.2 it returned instead, so the
+    # paths after it in the same list were never checked: a null onset
+    # waved ends through unexamined.
+
     @staticmethod
     def check_for_date_entries(response_text: str, d: Dict[str, Any], paths: List[List[str]], allow_none: bool = False) -> Optional[str]:
         for path in paths:
@@ -1428,7 +1472,7 @@ class NWSPoller:
             if err:
                 return err
             if element is None:
-                return None
+                continue
             if type(element) is not str:
                 return 'Expected date string: %s:%s. response.text: %s' % (path, element, response_text)
             tzinfos = {'UTC': tz.gettz("UTC")}
@@ -1445,7 +1489,7 @@ class NWSPoller:
             if err:
                 return err
             if element is None:
-                return None
+                continue
             if not isinstance(element, int):
                 return '%s: int expected, found %s(%s). response.text: %s' % (path, element, type(element), response_text)
         return None
@@ -1457,7 +1501,7 @@ class NWSPoller:
             if err:
                 return err
             if element is None:
-                return None
+                continue
             if not isinstance(element, list):
                 return '%s: list expected, found %s(%s). response.text: %s' % (path, element, type(element), response_text)
         return None
@@ -1469,7 +1513,7 @@ class NWSPoller:
             if err:
                 return err
             if element is None:
-                return None
+                continue
             if not isinstance(element, str):
                 return '%s: str expected, found %s(%s). response.text: %s' % (path, element, type(element), response_text)
         return None
@@ -1481,7 +1525,7 @@ class NWSPoller:
             if err:
                 return err
             if element is None:
-                return None
+                continue
             if not isinstance(element, dict):
                 return '%s: dict expected, found %s(%s). response.text: %s' % (path, element, type(element), response_text)
         return None
@@ -1498,7 +1542,7 @@ class NWSPoller:
             if err:
                 return err
             if element is None:
-                return None
+                continue
             if not isinstance(element, float) and  not isinstance(element, int):
                 return '%s: float or int expected, found %s(%s). response.text: %s' % (path, element, type(element), response_text)
         return None
@@ -1510,7 +1554,7 @@ class NWSPoller:
             if err:
                 return err
             if element is None:
-                return None
+                continue
             if not isinstance(element, bool):
                 return '%s: bool expected, found %s(%s). response.text: %s' % (path, element, type(element), response_text)
         return None
@@ -1528,8 +1572,6 @@ class NWSPoller:
                 continue
             err = NWSPoller.check_for_str_entries(response_text, feature, [
                     ['properties','id'],
-                    ['properties','headline'],
-                    ['properties','description'],
                     ['properties','messageType'],
                     ['properties','category'],
                     ['properties','severity'],
@@ -1540,12 +1582,19 @@ class NWSPoller:
                     ])
             if err:
                 return err
-            # NWSHeadline may or may not exist.  If it does, it needs to be a str.
-            if 'NWSHeadline' in feature['properties']:
-                err = NWSPoller.check_for_str_entries(response_text, feature, [['properties','NWSHeadline']])
-                if err:
-                    return err
-            err = NWSPoller.check_for_str_entries(response_text, feature, [['properties','instruction']], True)
+            # The TEXT.  Each must be PRESENT and any may be NULL.  NWS sends a
+            # null description and instruction on some short-lived updates --
+            # a Coastal Flood Advisory's "will expire at 2 PM" Update, twice
+            # (2026-11-01, 2026-12-09) -- and through 6.1.2 description was in
+            # the list above, so that one alert threw away the whole reply for
+            # its whole life.  Headline goes with them: CAP makes it optional,
+            # and a card has the event name over it and the NWSheadline
+            # parameter to stand in for it.
+            err = NWSPoller.check_for_str_entries(response_text, feature, [
+                    ['properties','headline'],
+                    ['properties','description'],
+                    ['properties','instruction'],
+                    ], True)
             if err:
                 return err
             # The MESSAGE times.  NWS always says when it spoke, when the

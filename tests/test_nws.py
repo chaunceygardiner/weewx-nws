@@ -404,6 +404,24 @@ def make_alert(**overrides) -> Dict[str, Any]:
 def make_alerts_json(*features: Dict[str, Any]) -> Dict[str, Any]:
     return {'features': list(features)}
 
+def live_text_free_reply(**overrides) -> Dict[str, Any]:
+    """A REAL alerts reply with no description and no instruction: the
+    Coastal Flood Advisory "will expire at 2 PM" Update NWS sent Palo Alto at
+    13:39 PST on 2026-12-09, which through 6.1.2 was rejected whole on every
+    poll for its life.  Byte for byte as NWS sent it, except that its five
+    times are moved, together, so that its onset was five minutes ago --
+    alert visibility is relative to wall-clock now -- and `overrides` replace
+    properties, as make_alert's do."""
+    j = load_fixture('alert_null_description.json')
+    properties = j['features'][0]['properties']
+    onset = parse(properties['onset'])
+    shift = (datetime.datetime.now(datetime.timezone.utc)
+             - datetime.timedelta(minutes=5)) - onset
+    for key in ('sent', 'effective', 'onset', 'expires', 'ends'):
+        properties[key] = iso(parse(properties[key]) + shift)
+    properties.update(overrides)
+    return j
+
 def compose_alerts(j: Dict[str, Any]) -> List[Forecast]:
     return compose(j, ForecastType.ALERTS)
 
@@ -434,6 +452,40 @@ class TestSanityCheckAlerts:
         j = make_alerts_json(make_alert(ends=None))
         assert sanity_check(j, ForecastType.ALERTS) is None
 
+    def test_the_real_reply_with_no_description_passes(self):
+        assert live_text_free_reply()['features'][0]['properties']['description'] is None
+        assert sanity_check(live_text_free_reply(), ForecastType.ALERTS) is None
+
+    def test_null_description_allowed(self):
+        j = make_alerts_json(make_alert(description=None))
+        assert sanity_check(j, ForecastType.ALERTS) is None
+
+    def test_null_headline_allowed(self):
+        j = make_alerts_json(make_alert(headline=None))
+        assert sanity_check(j, ForecastType.ALERTS) is None
+
+    def test_missing_description_still_rejected(self):
+        # Null is something NWS sends; an absent key is a malformed reply.
+        alert = make_alert()
+        del alert['properties']['description']
+        err = sanity_check(make_alerts_json(alert), ForecastType.ALERTS)
+        assert err is not None and 'description' in err
+
+    def test_a_description_that_is_not_text_rejected(self):
+        err = sanity_check(make_alerts_json(make_alert(description=17)), ForecastType.ALERTS)
+        assert err is not None and 'description' in err
+
+    def test_a_null_does_not_wave_the_next_field_through(self):
+        """Every path in a list is checked, whatever the one before it held.
+        Through 6.1.2 an admitted None RETURNED from the helper, so a null
+        onset passed whatever ends held, and a null headline would now pass
+        a description of any type."""
+        for alert in (make_alert(onset=None, ends='not a date'),
+                      make_alert(headline=None, description=17),
+                      make_alert(description=None, instruction=17)):
+            err = sanity_check(make_alerts_json(alert), ForecastType.ALERTS)
+            assert err is not None, alert['properties']
+
     def test_test_alert_skips_field_checks(self):
         # Test/Exercise/System/Draft alerts are skipped before field validation,
         # so a malformed one must not fail the whole batch.
@@ -462,6 +514,14 @@ class TestComposeAlertRecords:
         assert record.certainty == properties['certainty']
         assert record.urgency == properties['urgency']
         assert record.senderName == properties['senderName']
+
+    def test_the_real_reply_with_no_text_composes(self):
+        records = compose_alerts(live_text_free_reply())
+        assert len(records) == 1
+        assert records[0].name == 'Coastal Flood Advisory'
+        assert records[0].detailedForecast is None
+        assert records[0].instruction is None
+        assert records[0].nwsHeadline == 'COASTAL FLOOD ADVISORY WILL EXPIRE AT 2 PM PST THIS AFTERNOON'
 
     def test_non_actual_statuses_skipped(self):
         for status in ('Test', 'Exercise', 'System', 'Draft'):
@@ -534,6 +594,49 @@ class TestComposeAlertRecords:
         records = compose_alerts(make_alerts_json(old, new))
         assert [r.id for r in records] == ['urn:oid:2.49.0.1.840.0.deadbeef.002.1']
 
+    def test_null_optional_fields_keep_the_alert(self):
+        alert = make_alert(headline=None, description=None, instruction=None,
+                           onset=None, ends=None)
+        records = compose_alerts(make_alerts_json(alert))
+        assert len(records) == 1
+        r = records[0]
+        assert (r.shortForecast, r.detailedForecast, r.instruction,
+                r.startTime, r.endTime) == (None, None, None, None, None)
+
+    def test_bad_parameters_keep_the_alert(self):
+        """parameters are extras.  Through 6.1.2 a null, absent or
+        non-object parameters dropped the alert."""
+        for given in (None, [], 'VTEC', 17, '<absent>'):
+            alert = make_alert()
+            if given == '<absent>':
+                del alert['properties']['parameters']
+            else:
+                alert['properties']['parameters'] = given
+            records = compose_alerts(make_alerts_json(alert))
+            assert len(records) == 1, given
+            assert json.loads(records[0].parameters) == {}, given
+            assert records[0].nwsHeadline is None, given
+
+    def test_a_bad_expired_reference_spares_the_rest(self, caplog):
+        """An expiredReferences entry that is not text is passed over.
+        Through 6.1.2 a null entry was logged as an error to follow, then
+        split anyway, and the references after it were lost, so the alert
+        it replaced was shown alongside its replacement."""
+        old = make_alert(id='urn:oid:2.49.0.1.840.0.old')
+        ref = 'w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.old,2026-12-10T08:00:00-08:00'
+        for refs in ([None, ref], [17, ref], ref):
+            new = make_alert(id='urn:oid:2.49.0.1.840.0.new',
+                             parameters={'expiredReferences': refs})
+            records = compose_alerts(make_alerts_json(new, old))
+            assert [r.id for r in records] == ['urn:oid:2.49.0.1.840.0.new'], refs
+        # Nothing usable at all: no reference is taken, and both alerts stay.
+        new = make_alert(id='urn:oid:2.49.0.1.840.0.new',
+                         parameters={'expiredReferences': 17})
+        with caplog.at_level(logging.INFO):
+            records = compose_alerts(make_alerts_json(new, old))
+        assert len(records) == 2
+        assert 'unable to collect' not in caplog.text
+
     def test_malformed_alert_does_not_kill_batch(self):
         j = make_alerts_json({'properties': None}, make_alert())
         records = compose_alerts(j)
@@ -579,6 +682,23 @@ class TestComposeAlertRecords:
         the alert was skipped as malformed."""
         records = compose_alerts(make_alerts_json(make_alert(parameters={'NWSheadline': []})))
         assert len(records) == 1 and records[0].nwsHeadline is None
+
+    def test_a_malformed_nws_headline_keeps_the_alert(self):
+        """The banner is extra.  Through 6.1.2 the reply check looked for it
+        under the wrong key, properties.NWSHeadline, and so never saw it; a
+        bare string was then joined letter by letter and an entry that was
+        not text dropped the whole alert.  Neither may cost the alert, nor
+        the reply."""
+        cases = [('HEAT ADVISORY', 'HEAT ADVISORY'),
+                 (['FLOOD WARNING', 7, None, '', {'a': 1}, 'CREST TUESDAY'],
+                  'FLOOD WARNING, CREST TUESDAY'),
+                 ([3], None), (5, None), ({'x': 'y'}, None), (None, None)]
+        for given, stored in cases:
+            j = make_alerts_json(make_alert(parameters={'NWSheadline': given}))
+            assert sanity_check(j, ForecastType.ALERTS) is None, given
+            records = compose_alerts(j)
+            assert len(records) == 1, given
+            assert records[0].nwsHeadline == stored, given
 
 
 class TestEndToEndParse:

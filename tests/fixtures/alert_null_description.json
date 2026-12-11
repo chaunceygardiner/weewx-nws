@@ -1,0 +1,104 @@
+{
+    "@context": [
+        "https://geojson.org/geojson-ld/geojson-context.jsonld",
+        {
+            "@version": "1.1",
+            "wx": "https://api.weather.gov/ontology#",
+            "@vocab": "https://api.weather.gov/ontology#"
+        }
+    ],
+    "type": "FeatureCollection",
+    "features": [
+        {
+            "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.b122bae1f8b813f36bb2bf8bf3b71c8540dce463.002.1",
+            "type": "Feature",
+            "geometry": null,
+            "properties": {
+                "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.b122bae1f8b813f36bb2bf8bf3b71c8540dce463.002.1",
+                "@type": "wx:Alert",
+                "id": "urn:oid:2.49.0.1.840.0.b122bae1f8b813f36bb2bf8bf3b71c8540dce463.002.1",
+                "areaDesc": "San Francisco Bay Shoreline",
+                "geocode": {
+                    "SAME": [
+                        "006001",
+                        "006013",
+                        "006081",
+                        "006085"
+                    ],
+                    "UGC": [
+                        "CAZ508"
+                    ]
+                },
+                "affectedZones": [
+                    "https://api.weather.gov/zones/forecast/CAZ508"
+                ],
+                "references": [
+                    {
+                        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.d6780b85ea83352668d08e4316aa66367d3b5e08.003.1",
+                        "identifier": "urn:oid:2.49.0.1.840.0.d6780b85ea83352668d08e4316aa66367d3b5e08.003.1",
+                        "sender": "w-nws.webmaster@noaa.gov",
+                        "sent": "2026-12-08T13:05:00-08:00"
+                    }
+                ],
+                "sent": "2026-12-09T13:39:00-08:00",
+                "effective": "2026-12-09T13:39:00-08:00",
+                "onset": "2026-12-09T13:39:00-08:00",
+                "expires": "2026-12-09T14:45:00-08:00",
+                "ends": "2026-12-09T14:00:00-08:00",
+                "status": "Actual",
+                "messageType": "Update",
+                "category": "Met",
+                "severity": "Minor",
+                "certainty": "Likely",
+                "urgency": "Expected",
+                "event": "Coastal Flood Advisory",
+                "sender": "w-nws.webmaster@noaa.gov",
+                "senderName": "NWS San Francisco CA",
+                "headline": "Coastal Flood Advisory issued December 9 at 1:39PM PST until December 9 at 2:00PM PST by NWS San Francisco CA",
+                "description": null,
+                "instruction": null,
+                "response": "Monitor",
+                "note": null,
+                "parameters": {
+                    "AWIPSidentifier": [
+                        "CFWMTR"
+                    ],
+                    "WMOidentifier": [
+                        "WHUS46 KMTR 092139"
+                    ],
+                    "NWSheadline": [
+                        "COASTAL FLOOD ADVISORY WILL EXPIRE AT 2 PM PST THIS AFTERNOON"
+                    ],
+                    "BLOCKCHANNEL": [
+                        "EAS",
+                        "NWEM",
+                        "CMAS"
+                    ],
+                    "VTEC": [
+                        "/O.EXP.KMTR.CF.Y.0021.000000T0000Z-261209T2200Z/"
+                    ],
+                    "eventEndingTime": [
+                        "2026-12-09T14:00:00-08:00"
+                    ],
+                    "expiredReferences": [
+                        "w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.6fd761c71533d35f4744b4aef3c0d47c1aa8aba2.003.1,2026-12-07T21:53:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.15517f086e026610ac4b14a335b1df78fa60645b.002.1,2026-12-07T07:21:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.359c89e10075f6daa40616d18d7b300025c6b03e.003.1,2026-12-06T23:38:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.c3d08caafd4867029058401cf69c0be28182f457.002.1,2026-12-06T11:11:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.f8c80549f4b02e50b8c97509a9c1abefb57dd5d1.003.1,2026-12-06T00:08:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.b24cd165e81c8ca46c20883dd6acd95b0a2576b2.002.1,2026-12-05T09:47:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.68c723478992f8ab81a4bdb21ac2dae2a12ee8b4.002.1,2026-12-04T10:01:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.f267262be417a804d63bcf713a665a3dd3e9bc8c.002.1,2026-12-03T23:21:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.d2b7d127aee4aca1cc69b9ba802524ccb9d27d61.002.1,2026-12-03T10:36:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.b3b7467ec118410acd2c9b37abd99986a1ff1521.003.1,2026-12-02T20:51:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.1bcd9e26b169becd39282a066f93814683bf9e7a.002.1,2026-12-02T11:13:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.f51a282a417c9d1746e190196a8785f59589ff9d.002.1,2026-12-01T11:17:00-08:00 w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.749f6d51b7890bad16d7f5ded8627dd46cda0a01.002.1,2026-11-30T23:45:00-08:00"
+                    ]
+                },
+                "scope": "Public",
+                "code": "IPAWSv1.0",
+                "language": "en-US",
+                "web": "http://www.weather.gov",
+                "eventCode": {
+                    "SAME": [
+                        "NWS"
+                    ],
+                    "NationalWeatherService": [
+                        "CFY"
+                    ]
+                }
+            }
+        }
+    ],
+    "title": "Current watches, warnings, and advisories for 37.431495 N, 122.110937 W",
+    "updated": "2026-12-09T21:39:41+00:00"
+}

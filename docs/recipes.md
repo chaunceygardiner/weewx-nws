@@ -116,8 +116,8 @@ The cheapest way to put "2 Active Alerts" at the top of a page that is not the a
 ## Alerts
 
 An alerts page has to handle four things: the order alerts should be read in, a missing
-`nwsHeadline`, multi-paragraph text that is not markup, and the common case of no alerts at
-all.  Three of the four are tags — see
+`nwsHeadline` or `headline`, multi-paragraph text that is not markup, and the common case of
+no alerts at all.  Three of the four are tags — see
 [Alert semantics](tags.md#alert-semantics) — so the template places rather than parses.
 
 ```
@@ -125,10 +125,13 @@ all.  Three of the four are tags — see
 #for $alert in $alerts
   ## nwsHeadline is the banner NWS writes, but it is not always there;
   ## nice_caps keeps its acronyms upright while title-casing the rest.
+  ## headline can be missing too; CAP requires event, and NWS always sends it.
   #if $alert.nwsHeadline is not None
     <h2>$nwsforecast.nice_caps($alert.nwsHeadline)</h2>
-  #else
+  #elif $alert.headline
     <h2>$alert.headline</h2>
+  #else
+    <h2>$alert.event</h2>
   #end if
   <p>$alert.event, issued $alert.effective</p>
   <p>Severity: $alert.severity · Certainty: $alert.certainty · Urgency: $alert.urgency</p>

@@ -92,10 +92,10 @@ weewx-nws's names read better.
 
 | Field | Type | What it is |
 |---|---|---|
-| `event` | string | The alert's name: "Heat Advisory", "Red Flag Warning", "Tornado Warning". |
-| `nwsHeadline` | string or `None` | The upper-case banner NWS writes: "HEAT ADVISORY IN EFFECT FROM 1 PM TUESDAY TO 7 PM CDT THURSDAY".  **Can be missing** — fall back to `headline`. |
-| `headline` | string | The sentence form: "Heat Advisory issued August 31 at 12:12PM CDT until September 3 at 7:00PM CDT by NWS Lincoln IL". |
-| `description` | string | The body of the alert — What / Where / When / Impacts, several paragraphs, newline separated. |
+| `event` | string | The alert's name: "Heat Advisory", "Red Flag Warning", "Tornado Warning".  CAP requires it, and NWS has sent one with every alert seen. |
+| `nwsHeadline` | string or `None` | The upper-case banner NWS writes: "HEAT ADVISORY IN EFFECT FROM 1 PM TUESDAY TO 7 PM CDT THURSDAY".  **Can be missing** — fall back to `headline`, and where that is missing too, to `event`. |
+| `headline` | string or `None` | The sentence form: "Heat Advisory issued August 31 at 12:12PM CDT until September 3 at 7:00PM CDT by NWS Lincoln IL".  CAP makes it optional; an alert without one is kept, and `event` still names it.  `None` possible since 6.1.3. |
+| `description` | string or `None` | The body of the alert — What / Where / When / Impacts, several paragraphs, newline separated.  **Can be missing**: NWS sends none on some short closing Updates ("will expire at 2 PM").  `parse_description()` returns an empty list for it.  `None` possible since 6.1.3. |
 | `instructions` | string or `None` | What to do about it: "Drink plenty of fluids, stay in an air-conditioned room...". |
 | `effective` | VH time | When the alert was issued. |
 | `onset` | VH time, `.raw` may be `None` | When the conditions begin.  **NWS does not always say**, and since 6.1 that is stored as nothing rather than faked; [`alert_window()`](tags.md#alert-semantics) falls back to `effective`.  The tag is still a ValueHelper — test `.raw is None`, not the tag. |
@@ -112,7 +112,7 @@ weewx-nws's names read better.
 | `senderName` | string | The issuing office: "NWS San Francisco CA". |
 | `areaDesc` | string or `None` | The areas the alert covers, as NWS lists them, separated by semicolons: "Presque Isle; Alpena; Alcona".  Most alerts name one; a marine alert can name dozens of zones.  Since 6.1.2. |
 | `response` | string or `None` | CAP's recommended action, one word: Shelter, Evacuate, Prepare, Execute, Avoid, Monitor, Assess, AllClear or None.  Since 6.1.2. |
-| `parameters` | dict | NWS's own parameters for the alert, each value a list: `VTEC`, `NWSheadline`, and on some storm warnings `maxWindGust`, `maxHailSize` and the like.  Stored whole, so what NWS adds later is here too.  Empty when none were stored.  Since 6.1.2. |
+| `parameters` | dict | NWS's own parameters for the alert, each value normally a list: `VTEC`, `NWSheadline`, and on some storm warnings `maxWindGust`, `maxHailSize` and the like.  Stored whole, each value exactly as NWS sent it, so what NWS adds later is here too — check a value's type before treating it as a list.  Empty when none were stored, and since 6.1.3 when NWS sent none or sent something that is not an object.  Since 6.1.2. |
 | `id` | string | NWS's identifier for the alert, e.g. `urn:oid:2.49.0.1.840.0.b46a...001.1`. |
 | `latitude`, `longitude` | number | The point the alerts were requested for. |
 
